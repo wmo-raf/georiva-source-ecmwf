@@ -43,6 +43,17 @@ def _pl_source(name, level):
     }
 
 
+#: What each pressure-level parameter measures, as a CF standard name (GeoRiva
+#: ADR 0066 §19): products are suggested for a variable by it.
+_PL_STANDARD_NAMES = {
+    "t": "air_temperature",
+    "u": "eastward_wind",
+    "v": "northward_wind",
+    "z": "geopotential",
+    "q": "specific_humidity",
+}
+
+
 def _pl_vars(
     base_key, base_name, source_units, levels, value_range=None, output_units=None
 ):
@@ -50,6 +61,7 @@ def _pl_vars(
     v = [
         {
             "key": f"{base_key}_{lv}",
+            "standard_name": _PL_STANDARD_NAMES[base_key],
             "name": f"{base_name} at {lv} hPa",
             "source_units": source_units,
             "source_variable": _pl_source(base_key, lv),
@@ -75,6 +87,7 @@ def _shared_surface_variables(tp_source_units="m"):
     return [
         {
             "key": "2t",
+            "standard_name": "air_temperature",
             "name": "2m Temperature",
             "source_units": "K",
             "output_units": "degC",
@@ -83,6 +96,7 @@ def _shared_surface_variables(tp_source_units="m"):
         },
         {
             "key": "10u",
+            "standard_name": "eastward_wind",
             "name": "10m U Wind Component",
             "source_units": "m/s",
             "source_variable": _height("10u", 10),
@@ -90,6 +104,7 @@ def _shared_surface_variables(tp_source_units="m"):
         },
         {
             "key": "10v",
+            "standard_name": "northward_wind",
             "name": "10m V Wind Component",
             "source_units": "m/s",
             "source_variable": _height("10v", 10),
@@ -97,6 +112,7 @@ def _shared_surface_variables(tp_source_units="m"):
         },
         {
             "key": "msl",
+            "standard_name": "air_pressure_at_mean_sea_level",
             "name": "Mean Sea Level Pressure",
             "source_units": "Pa",
             "output_units": "hPa",
@@ -105,6 +121,7 @@ def _shared_surface_variables(tp_source_units="m"):
         },
         {
             "key": "tp",
+            "standard_name": "precipitation_amount",
             "name": "Total Precipitation",
             "source_units": tp_source_units,
             "output_units": "mm",
@@ -117,6 +134,7 @@ def _shared_surface_variables(tp_source_units="m"):
         },
         {
             "key": "sp",
+            "standard_name": "surface_air_pressure",
             "name": "Surface Pressure",
             "source_units": "Pa",
             "output_units": "hPa",
@@ -125,6 +143,7 @@ def _shared_surface_variables(tp_source_units="m"):
         },
         {
             "key": "wind_speed_10m",
+            "standard_name": "wind_speed",
             "name": "10m Wind Speed",
             "source_units": "m/s",
             "transform": "vector_magnitude",
@@ -133,6 +152,7 @@ def _shared_surface_variables(tp_source_units="m"):
         },
         {
             "key": "wind_dir_10m",
+            "standard_name": "wind_from_direction",
             "name": "10m Wind Direction",
             "source_units": "deg",
             "transform": "vector_direction",
@@ -170,6 +190,7 @@ def _ifs_only_surface_variables():
             # Published as most-unstable CAPE; there is no plain "cape"
             # message in the oper files.
             "key": "cape",
+            "standard_name": "atmosphere_convective_available_potential_energy",
             "name": "CAPE (Most-Unstable)",
             "source_units": "J kg-1",
             "source_variable": "mucape",
@@ -185,6 +206,7 @@ def _ifs_only_surface_variables():
         },
         {
             "key": "10fg",
+            "standard_name": "wind_speed_of_gust",
             "name": "10m Wind Gust",
             "source_units": "m/s",
             "source_variable": _height("10fg", 10),
@@ -195,6 +217,7 @@ def _ifs_only_surface_variables():
         },
         {
             "key": "2d",
+            "standard_name": "dew_point_temperature",
             "name": "2m Dewpoint Temperature",
             "source_units": "K",
             "output_units": "degC",
@@ -203,6 +226,7 @@ def _ifs_only_surface_variables():
         },
         {
             "key": "tcwv",
+            "standard_name": "atmosphere_mass_content_of_water_vapor",
             "name": "Total Column Water Vapour",
             "source_units": "kg m-2",
             "source_variable": "tcwv",
@@ -212,6 +236,7 @@ def _ifs_only_surface_variables():
             # Accumulated from the start of the forecast, so the span
             # covers a full 360h run (~30 MJ/day of insolation).
             "key": "ssrd",
+            "standard_name": "integral_wrt_time_of_surface_downwelling_shortwave_flux_in_air",
             "name": "Downward Surface Solar Radiation",
             "source_units": "J m-2",
             "output_units": "MJ m-2",
@@ -227,6 +252,7 @@ def _ifs_only_surface_variables():
             # percent -- the conventional unit for cloud cover, and what
             # locationforecast's cloud_area_fraction reports.
             "key": "tcc",
+            "standard_name": "cloud_area_fraction",
             "name": "Total Cloud Cover",
             "source_units": "dimensionless",
             "output_units": "%",
