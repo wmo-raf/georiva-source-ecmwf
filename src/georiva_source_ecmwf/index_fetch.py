@@ -12,15 +12,26 @@ The staged object is therefore a subset of what the portal published.
 When the index is missing/unparseable, nothing matches, or a range
 request fails, the strategy falls back to the whole published file with
 a logged warning — so a staged object may be either shape.
+
+Being told to wait (a 429, or a 503 with ``Retry-After``) is not such a
+case: it says nothing about the index, and the whole file is the largest
+request we could answer it with. It is returned as a failed fetch, and
+core decides how long to wait before asking again.
 """
 
 import json
 import time
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import requests
 
-from georiva.sources.fetch import FetchResult, FileRequest, HTTPFetchStrategy
+from georiva.sources.fetch import (
+    FailureScope,
+    FetchResult,
+    FileRequest,
+    HTTPFetchStrategy,
+)
 
 
 def parse_index_entries(text: str) -> list[dict]:
@@ -96,14 +107,49 @@ def coalesce_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
     return [(offset, length) for offset, length in merged]
 
 
+class _ToldToWait(Exception):
+    """The portal answered a request by asking us to come back later."""
+
+    def __init__(self, response, url: str, retry_after: float | None):
+        super().__init__(f"HTTP {response.status_code} ({response.reason}): {url}")
+        self.rate_limited = response.status_code == 429
+        self.retry_after = retry_after
+
+
+def _check_response(response, url: str) -> None:
+    """Raise ``_ToldToWait`` for a 429 or a 503 with a hint, else HTTPError if any."""
+    retry_after = _retry_after_seconds(response.headers.get("Retry-After"))
+    status = response.status_code
+    if status == 429 or (status == 503 and retry_after is not None):
+        raise _ToldToWait(response, url, retry_after)
+    response.raise_for_status()
+
+
+def _retry_after_seconds(value: str | None) -> float | None:
+    """
+    ``Retry-After`` (seconds, or an HTTP date) as seconds from now.
+
+    Reads it as core's HTTP strategy does; core's own reader is private.
+    """
+    value = (value or "").strip()
+    if value.isdigit():
+        return float(value)
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    return max(0.0, when.timestamp() - time.time())
+
+
 class ECMWFIndexedHTTPFetchStrategy(HTTPFetchStrategy):
     """
     HTTP fetch that stages an index-selected subset of the published GRIB.
 
     Reads selectors from ``request.params["index_selectors"]`` (placed
     there by the source); without them it behaves exactly like the plain
-    HTTP strategy. On any index or range trouble it falls back to the
-    whole published file, so a fetch never fails because of selection.
+    HTTP strategy. On index or range trouble it falls back to the whole
+    published file, so a fetch never fails because of selection. Told to
+    wait, it fails as the plain strategy would, for core to ask again.
     """
 
     type = "ecmwf-indexed-http"
@@ -119,6 +165,8 @@ class ECMWFIndexedHTTPFetchStrategy(HTTPFetchStrategy):
 
         try:
             ranges = self._select_ranges(index_url, selectors)
+        except _ToldToWait as e:
+            return self._told_to_wait(request, local_path, e)
         except (requests.RequestException, ValueError, KeyError, TypeError) as e:
             return self._fall_back(request, local_path, f"index unusable ({e})")
 
@@ -129,6 +177,9 @@ class ECMWFIndexedHTTPFetchStrategy(HTTPFetchStrategy):
 
         try:
             return self._fetch_ranges(request, local_path, url, ranges)
+        except _ToldToWait as e:
+            local_path.unlink(missing_ok=True)
+            return self._told_to_wait(request, local_path, e)
         except (requests.RequestException, OSError) as e:
             if local_path.exists():
                 local_path.unlink()
@@ -142,7 +193,7 @@ class ECMWFIndexedHTTPFetchStrategy(HTTPFetchStrategy):
         response = self._session.get(
             index_url, timeout=(self.connect_timeout, self.timeout)
         )
-        response.raise_for_status()
+        _check_response(response, index_url)
         entries = parse_index_entries(response.text)
         return select_byte_ranges(entries, selectors)
 
@@ -167,7 +218,7 @@ class ECMWFIndexedHTTPFetchStrategy(HTTPFetchStrategy):
                     stream=True,
                     timeout=(self.connect_timeout, self.timeout),
                 )
-                response.raise_for_status()
+                _check_response(response, url)
                 if response.status_code != 206:
                     # The server ignored Range: the body is not our slice.
                     raise requests.exceptions.RequestException(
@@ -187,6 +238,14 @@ class ECMWFIndexedHTTPFetchStrategy(HTTPFetchStrategy):
             f"({bytes_downloaded / 1024 / 1024:.1f} MB) from {url}"
         )
         return result
+
+    def _told_to_wait(
+        self, request: FileRequest, local_path: Path, answer: _ToldToWait
+    ) -> FetchResult:
+        result = FetchResult(request=request, local_path=local_path)
+        result.retry_after = answer.retry_after
+        result.rate_limited = answer.rate_limited
+        return result.fail(str(answer), FailureScope.SOURCE)
 
     def _fall_back(
         self, request: FileRequest, local_path: Path, reason: str

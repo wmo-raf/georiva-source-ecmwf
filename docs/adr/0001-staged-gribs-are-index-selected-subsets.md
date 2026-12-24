@@ -11,6 +11,9 @@ messages missing, and re-fetching history cannot recover messages that were neve
 bandwidth over archival completeness; when the `.index` is missing or unparseable, the fetch falls
 back to the whole published file, so a staged object may be either shape.
 
+A 429, or a 503 with `Retry-After`, is not a reason to fall back: the portal is asking for fewer requests, and the
+whole file is the largest one. The fetch fails with the hint, and GeoRiva's Loader decides whether to wait and ask again.
+
 ## Consequences
 
 - Downstream (extraction, COG writing) is unaffected: concatenated GRIB messages are a valid GRIB2 file.

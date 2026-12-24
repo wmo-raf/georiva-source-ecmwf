@@ -7,7 +7,8 @@ Two seams, both network-free:
   fixture captured from the live portal (20260831 00z IFS oper, step 6);
 - ``ECMWFIndexedHTTPFetchStrategy`` with HTTP stubbed at the session
   boundary: Range headers issued, byte concatenation written, and the
-  whole-file fallback on a missing/corrupt index or failed range request.
+  whole-file fallback on a missing/corrupt index or failed range request,
+  but not when the portal asks us to wait.
 """
 
 import unittest
@@ -16,7 +17,7 @@ from unittest import mock
 
 import requests
 
-from georiva.sources.fetch import FileRequest
+from georiva.sources.fetch import FailureScope, FileRequest, HTTPFetchStrategy
 from georiva_source_ecmwf.index_fetch import (
     ECMWFIndexedHTTPFetchStrategy,
     index_url_for,
@@ -143,11 +144,13 @@ INDEX_TEXT = "\n".join(
 
 
 class _FakeResponse:
-    def __init__(self, status_code=200, body=b"", text=None):
+    def __init__(self, status_code=200, body=b"", text=None, headers=None):
         self.status_code = status_code
+        self.reason = "reason"
         self.content = body
         self.text = text if text is not None else body.decode("latin-1")
         self.headers = {"content-length": str(len(body))} if body else {}
+        self.headers.update(headers or {})
 
     def raise_for_status(self):
         if self.status_code >= 400:
@@ -161,9 +164,10 @@ class _FakeResponse:
 class _FakeSession:
     """Serves the fake portal: index text, Range slices, whole file."""
 
-    def __init__(self, index_response=None, range_status=206):
+    def __init__(self, index_response=None, range_status=206, range_responses=()):
         self.index_response = index_response or _FakeResponse(text=INDEX_TEXT)
         self.range_status = range_status
+        self.range_responses = list(range_responses)  # served first, in order
         self.calls = []  # (url, range-header-or-None)
 
     def get(self, url, headers=None, stream=False, timeout=None):
@@ -174,6 +178,8 @@ class _FakeSession:
             return self.index_response
 
         if range_header:
+            if self.range_responses and (response := self.range_responses.pop(0)):
+                return response
             start, end = map(int, range_header.removeprefix("bytes=").split("-"))
             return _FakeResponse(self.range_status, WHOLE_FILE[start : end + 1])
 
@@ -285,6 +291,69 @@ class IndexedFetchTest(unittest.TestCase):
 
         self.assertTrue(result.success)
         self.assertEqual(self.local_path.read_bytes(), WHOLE_FILE)
+
+    def _told_to_wait(self):
+        """Every answer that asks us to come back later: (status, headers)."""
+        return (
+            (429, {"Retry-After": "120"}),
+            (429, {}),
+            (503, {"Retry-After": "120"}),
+            (503, {"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}),
+        )
+
+    def _assert_told_to_wait(self, result, session, response):
+        """A failure like core's own for the same answer, and no whole-file request."""
+        plain = HTTPFetchStrategy()
+        plain._session = mock.Mock(get=mock.Mock(return_value=response))
+        core = plain.fetch(_request(None), Path(self.tmp.name) / "core.grib2")
+
+        self.assertFalse(result.success)
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.failure_scope, FailureScope.SOURCE)
+        self.assertEqual(result.rate_limited, response.status_code == 429)
+        self.assertIn(f"HTTP {response.status_code}", result.error)
+        for name in ("status", "failure_scope", "rate_limited", "retry_after"):
+            self.assertEqual(getattr(result, name), getattr(core, name), name)
+        self.assertNotIn((GRIB_URL, None), session.calls)
+        self.assertFalse(self.local_path.exists())
+
+    def test_index_told_to_wait_is_handed_back_not_downloaded_whole(self):
+        for status, headers in self._told_to_wait():
+            with self.subTest(status=status, headers=headers):
+                response = _FakeResponse(status, headers=headers)
+                session = _FakeSession(index_response=response)
+
+                result = _strategy(session).fetch(_request(SELECTORS), self.local_path)
+
+                self._assert_told_to_wait(result, session, response)
+                if headers.get("Retry-After") == "120":
+                    self.assertEqual(result.retry_after, 120)
+
+    def test_range_told_to_wait_is_handed_back_and_leaves_no_partial_file(self):
+        for status, headers in self._told_to_wait():
+            with self.subTest(status=status, headers=headers):
+                response = _FakeResponse(status, headers=headers)
+                # The first range is served, the second refused.
+                session = _FakeSession(range_responses=[None, response])
+
+                result = _strategy(session).fetch(_request(SELECTORS), self.local_path)
+
+                self._assert_told_to_wait(result, session, response)
+
+    def test_unavailable_with_no_usable_hint_still_falls_back_to_whole_file(self):
+        for headers in ({}, {"Retry-After": "soon"}):
+            with self.subTest(headers=headers):
+                session = _FakeSession(
+                    index_response=_FakeResponse(503, headers=headers)
+                )
+
+                with self.assertLogs("georiva.fetch", level="WARNING"):
+                    result = _strategy(session).fetch(
+                        _request(SELECTORS), self.local_path
+                    )
+
+                self.assertTrue(result.success)
+                self.assertEqual(self.local_path.read_bytes(), WHOLE_FILE)
 
 
 class SourceWiringTest(unittest.TestCase):
