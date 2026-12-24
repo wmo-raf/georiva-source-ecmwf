@@ -17,7 +17,9 @@ It ships:
   the messages matching the feed's configured variables/levels are downloaded
   with HTTP Range requests, and they are concatenated into a valid — but
   smaller — GRIB2 (see `docs/adr/0001`). When the index is unusable the fetch
-  falls back to the whole published file with a logged warning.
+  falls back to the whole published file with a logged warning. When the portal
+  asks us to wait (HTTP 429, or 503 with `Retry-After`) it does not: the fetch
+  fails with the hint, and GeoRiva decides when to ask again.
 - **`ECMWFAIFSDataFeed`** / **`ECMWFIFSDataFeed`** — DataFeeds with two
   collections each (surface variables and pressure-level variables) at 0.25°
   resolution. The operator chooses which model runs to fetch — 00/06/12/18Z
